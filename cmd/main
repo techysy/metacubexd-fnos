@@ -19,12 +19,16 @@ LOG="${DATA_DIR}/metacubexd.log"
 PID_FILE="${DATA_DIR}/metacubexd.pid"
 
 # 应用设置：读取 Mihomo API 地址并写入 config.js
+# 优先读 mihomo_api 文件；否则动态取本机局域网 IP 拼 9090（替代硬编码，适配任意 NAS）
 apply_config() {
     local api_url
     if [ -f "${DATA_DIR}/mihomo_api" ]; then
         api_url=$(cat "${DATA_DIR}/mihomo_api" | tr -d '[:space:]')
     else
-        api_url="http://192.168.31.31:9090"
+        local lan_ip
+        lan_ip=$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | grep -vE '127\.0\.0\.1|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[0-1]\.|10\.0\.0\.0' | awk '{print $2}' | head -1)
+        [ -n "${lan_ip}" ] || lan_ip="127.0.0.1"
+        api_url="http://${lan_ip}:9090"
     fi
     # 替换 config.js 中的 defaultBackendURL
     if [ -f "${WWW_DIR}/config.js" ]; then
@@ -39,9 +43,20 @@ start() {
         echo "already running (pid $(cat "${PID_FILE}"))"; return 0
     fi
     apply_config
-    cd "${WWW_DIR}"
-    nohup /usr/bin/python3 -m http.server "${PORT}" --bind 0.0.0.0 \
-        --directory "${WWW_DIR}" >> "${LOG}" 2>&1 &
+    # 用自定义 server.py（serve www + /upgrade 更新接口，metacubexd 用户写自己的 www）
+    local server_py
+    server_py=""
+    for cand in "${APP_DIR}/server.py" "${APP_DIR}/cmd/server.py" "${APP_DIR}/target/server.py"; do
+        [ -f "${cand}" ] && server_py="${cand}" && break
+    done
+    if [ -n "${server_py}" ]; then
+        MCXD_WWW="${WWW_DIR}" MCXD_PORT="${PORT}" MCXD_LOG="${DATA_DIR}/upgrade.log" \
+            nohup /usr/bin/python3 "${server_py}" >> "${LOG}" 2>&1 &
+    else
+        cd "${WWW_DIR}"
+        nohup /usr/bin/python3 -m http.server "${PORT}" --bind 0.0.0.0 \
+            --directory "${WWW_DIR}" >> "${LOG}" 2>&1 &
+    fi
     echo $! > "${PID_FILE}"
     for i in $(seq 1 10); do
         if curl -sf "http://127.0.0.1:${PORT}/" >/dev/null 2>&1; then
