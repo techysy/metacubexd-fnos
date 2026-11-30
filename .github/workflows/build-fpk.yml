@@ -133,6 +133,8 @@ jobs:
 
       - name: Remove symlinks
         run: |
+          # py_compile / 自测会留下 __pycache__，别把它打进 fpk
+          find . -name __pycache__ -type d -not -path './.git/*' -exec rm -rf {} + 2>/dev/null || true
           find . -type l -not -path './.git/*' -delete 2>/dev/null || true
           echo "symlinks remaining: $(find . -type l -not -path './.git/*' | wc -l)"
 
