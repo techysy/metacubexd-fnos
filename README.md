@@ -3,48 +3,70 @@
 [![GitHub release](https://img.shields.io/github/v/release/techysy/metacubexd-fnos?label=Latest&color=blue)](https://github.com/techysy/metacubexd-fnos/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/techysy/metacubexd-fnos/blob/main/LICENSE)
 [![fnOS 1.1.31xx](https://img.shields.io/badge/fnOS-1.1.31xx+-orange.svg)](https://developer.fnnas.com/docs/guide)
-[![MetaCubeXD v1.271.0](https://img.shields.io/badge/MetaCubeXD-v1.271.0-purple.svg)](https://github.com/metacubex/metacubexd)
+[![requires mihomo-core >= 1.2.0](https://img.shields.io/badge/requires%20mihomo--core-%E2%89%A5%201.2.0-orange)](https://github.com/techysy/mihomo-core-fnos)
 
-> Mihomo Dashboard — 代理面板，管理规则、节点、连接。支持直连内网 Mihomo API。
+> **MetaCubeXD 面板快捷方式** —— 为飞牛 NAS (fnOS) 提供一个独立桌面窗口入口，打开 [mihomo-core](https://github.com/techysy/mihomo-core-fnos) 内置的 MetaCubeXD 面板，管理规则、节点、连接。
 >
-> Mihomo Dashboard — manage rules, nodes, and connections. Connects directly to local Mihomo API.
+> A fnOS desktop-window **shortcut** to the MetaCubeXD panel built into [mihomo-core](https://github.com/techysy/mihomo-core-fnos).
 
-将 [MetaCubeXD](https://github.com/metacubex/metacubexd) 打包为飞牛 NAS (fnOS) 桌面窗口应用。
+自 v2.0.0 起本应用**不再自带面板静态文件**：面板本体由 mihomo-core 内核的 external-ui 托管（`http://<NAS>:9090/ui/`），本应用只做两件事 —— ① 反向代理到内核面板，让 fnOS 能开独立窗口；② 给面板注入正确的后端地址。面板版本永远等于 mihomo-core 装的版本，更新只需在 mihomo-core 状态页点一次。
 
 ---
 
+## 前置要求 / Requirement
+
+- **必须先安装并启动 [Mihomo Core](https://github.com/techysy/mihomo-core-fnos) ≥ v1.2.0**（内置面板版）。本应用不提供代理与面板本体，只在其未运行时显示引导提示页。
+- 旧版本应用（1.271.x，自带 www）与本快捷方式互斥，先卸载旧的再装新的。
+
 ## 快速开始 / Quick Start
 
-1. 从 [Releases](https://github.com/techysy/metacubexd-fnos/releases) 下载 `metacubexd-x.x.x.fpk`
+1. 从 [Releases](https://github.com/techysy/metacubexd-fnos/releases) 下载 `metacubexd-2.x.x.fpk`
 2. 飞牛 App Center → **手动安装** → 选择 fpk 文件
-3. 桌面出现 **MetaCubeXD** 图标，点击打开面板（端口 9091）
-4. 面板自动连接 Mihomo API（默认 `http://192.168.31.31:9090`）
+3. 桌面出现 **Mihomo 面板** 图标，点击打开独立窗口（端口 9091）
+4. 面板自动连接 Mihomo API（默认取本机局域网 IP:9090，无需填写）
 
 ## 应用设置 / App Settings
 
-安装后可在 **App Center → 应用设置** 中配置 Mihomo API 地址，无需手动改代码：
+**App Center → 应用设置** 可配置 Mihomo API 地址（一般留空即可）：
 
 | 设置项 | 默认值 | 说明 |
 |---|---|---|
-| Mihomo API 地址 | `http://192.168.31.31:9090` | Mihomo 的 external-controller 地址 |
+| Mihomo API 地址 | 留空 | 面板连接的后端地址，如 `http://192.168.31.101:9090`；留空 = 自动取本机局域网 IP:9090 |
 
-修改后需**重启应用**生效（App Center → 停止 → 启动）。
+修改后需**重启本应用**生效（App Center → 停止 → 启动）。
 
 ## 端口 / Port
 
-- **面板端口**：9091
-- **Mihomo API**：9090
-- **Mihomo HTTP 代理**：7890
+- **快捷方式端口**：9091（本应用，代理到内核）
+- **面板与 Mihomo API**：9090（mihomo-core，面板在 `/ui/`）
+- **Mihomo HTTP 代理**：7890（mihomo-core）
+- **mihomo-core 状态页**：9092（更新面板/内核、拉订阅都在这里）
 
-## 🔮 Future / 迭代计划
+## 工作原理 / How it works
 
-等待上游 [metacubex/metacubexd](https://github.com/metacubex/metacubexd) 发布新版本后重新打包：
+```
+fnOS 桌面「Mihomo 面板」图标
+  └─▶ :9091 本应用 cmd/server.py（反向代理）
+        ├─ /config.js      本地生成：注入 defaultBackendURL=<NAS-IP>:9090
+        ├─ /__version      转问 mihomo-core 状态页(:9092/api/health)
+        ├─ POST /upgrade   返回指引（面板更新改在 mihomo-core 状态页做）
+        └─ 其余路径        代理到 mihomo-core 内核 http://127.0.0.1:9090/ui/...
+                             （SPA 前端路由 404 时回落 index.html）
+```
 
-- 跟进上游版本更新（新功能、Bug 修复）
-- 新增节点类型/协议支持
-- 面板 UI/UX 优化
+- 面板静态文件、更新、external-ui 挂载全部由 mihomo-core 负责；本包 <1MB，不含任何面板拷贝
+- 上游固定为 127.0.0.1 的 mihomo-core，不接受外部指定；路径归一后校验必须落在 `/ui/` 子树内，拒绝越界
+- fnOS 桌面窗口会把应用端口隧道到访问者自己的 127.0.0.1，所以面板后端必须显式注入 NAS 局域网 IP（同源探测会落到访问者机器上连不上）——这就是 config.js 动态生成的原因
 
-> 📖 上游项目：[metacubex/metacubexd](https://github.com/metacubex/metacubexd) · [在线 Demo](https://metacubex.github.io/metacubexd/)
+## 测试 / Tests
+
+```bash
+python3 scripts/selftest.py        # 离线自测：假 mihomo /ui + 假状态页，31 项
+```
+
+覆盖：路由映射、config.js 注入（含留空）、SPA 回落与资源不回落、越界拒绝、上游不可达 502 友好页、上游 5xx 透传、状态页不可达降级、hop-by-hop 头剥离。
+
+> 📖 面板上游项目：[MetaCubeX/metacubexd](https://github.com/MetaCubeX/metacubexd) · [在线 Demo](https://metacubex.github.io/metacubexd/)
 
 ## 相关链接 / Links
 

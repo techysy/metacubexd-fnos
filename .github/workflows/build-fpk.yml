@@ -1,0 +1,174 @@
+name: Build metacubexd fpk (在线打包)
+
+# 快捷方式版：包内只有 server.py + 生命周期脚本，不下载面板文件
+# （面板本体由 mihomo-core 内置，本应用只做 fnOS 窗口入口 + 反向代理）。
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号 (留空用 tag，如 v2.0.0 → 2.0.0)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: 解析版本号
+        id: resolve
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            VER="${{ inputs.version }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            REF="${{ github.ref }}"
+            VER="${REF##*/}"
+            VER="${VER#v}"
+          else
+            VER="$(grep -E '^version[[:space:]]*=' manifest | head -1 | sed 's/.*=//;s/[[:space:]]//g')"
+          fi
+          [ -n "$VER" ] || { echo "ERROR: 无法解析版本号"; exit 1; }
+          echo "version=$VER"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+  build-fpk:
+    needs: version
+    strategy:
+      matrix:
+        arch: [x86, arm]
+    runs-on: ${{ matrix.arch == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 显示环境
+        run: |
+          uname -m
+          docker --version
+
+      # ── 快捷方式版不应再带面板静态文件（那是会过期的第二份拷贝）──
+      - name: 校验包内容（不含 www，含 server.py）
+        run: |
+          set -euo pipefail
+          if [ -d app/www ]; then
+            echo "ERROR: app/www 不应存在 —— 面板本体由 mihomo-core 内置，本包只做代理入口"
+            exit 1
+          fi
+          [ -f cmd/server.py ] || { echo "ERROR: 缺少 cmd/server.py"; exit 1; }
+          python3 -m py_compile cmd/server.py
+          echo "server.py 语法 OK"
+
+      # ── 离线自测（假 mihomo /ui + 假状态页，不联网）─────────────
+      - name: 离线自测
+        run: python3 scripts/selftest.py -v
+
+      # ── 下载 fnpack ──────────────────────────────────────────
+      - name: Download fnpack
+        env:
+          FNPACK_VERSION: "1.2.1"
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.arch }}" = "arm" ]; then
+            FNPACK_BIN="fnpack-${FNPACK_VERSION}-linux-arm64"
+            FNPACK_SHA256="aad9e16b101267d30017f39ab969e3c085fbce209716f8bd3b1e167eaf15e0cf"
+          else
+            FNPACK_BIN="fnpack-${FNPACK_VERSION}-linux-amd64"
+            FNPACK_SHA256="72d2a4095da676b64510b023731a227b369d80f8079bc45ff8a2f802ec0480c1"
+          fi
+          curl -fsSL -o /usr/local/bin/fnpack "https://static2.fnnas.com/fnpack/${FNPACK_BIN}"
+          echo "${FNPACK_SHA256}  /usr/local/bin/fnpack" | sha256sum -c -
+          chmod +x /usr/local/bin/fnpack
+          fnpack --help | head -3 || true
+
+      # ── 同步版本号 + 架构到 manifest ─────────────────────────
+      - name: Set manifest version + arch + platform
+        run: |
+          set -euo pipefail
+          sed -i "s/^version[[:space:]]*=.*/version               = $VERSION/" manifest
+          if [ "${{ matrix.arch }}" = "arm" ]; then
+            sed -i "s/^arch[[:space:]]*=.*/arch                  = aarch64/" manifest
+          else
+            sed -i "s/^arch[[:space:]]*=.*/arch                  = x86_64/" manifest
+          fi
+          grep -E '^(appname|version|arch)[[:space:]]*=' manifest
+
+      # ── 可执行位 + LF 换行 ───────────────────────────────────
+      - name: Fix executable bits
+        run: |
+          set -euo pipefail
+          chmod +x cmd/* scripts/selftest.py
+          python3 - <<'PY'
+          import sys, pathlib
+          targets = [p for p in sorted(pathlib.Path('.').glob('cmd/*'))]
+          targets += [pathlib.Path('manifest'), pathlib.Path('wizard/config'),
+                      pathlib.Path('app/ui/config'), pathlib.Path('scripts/selftest.py')]
+          bad = [str(p) for p in targets if p.is_file() and b'\r' in p.read_bytes()]
+          if bad:
+              print('ERROR: 以下文件含 CRLF 换行：\n  ' + '\n  '.join(bad))
+              sys.exit(1)
+          print('CRLF check passed for', len(targets), 'files')
+          PY
+          ls -l cmd
+
+      # ── fnpack 需要根目录 ICON.PNG / ICON_256.PNG ────────────
+      - name: 校验图标
+        run: |
+          set -euo pipefail
+          for f in ICON.PNG ICON_256.PNG app/ui/images/icon_64.png \
+                   app/ui/images/icon_128.png app/ui/images/icon_256.png; do
+            [ -f "$f" ] || { echo "ERROR: 缺少 $f"; exit 1; }
+          done
+          ls -lh ICON.PNG ICON_256.PNG app/ui/images/
+
+      - name: Remove symlinks
+        run: |
+          find . -type l -not -path './.git/*' -delete 2>/dev/null || true
+          echo "symlinks remaining: $(find . -type l -not -path './.git/*' | wc -l)"
+
+      - name: Build fpk
+        run: |
+          set -euo pipefail
+          rm -f metacubexd.fpk
+          fnpack build -d .
+          [ -f metacubexd.fpk ] || { echo "ERROR: fnpack build failed"; exit 1; }
+          mv metacubexd.fpk "metacubexd-${VERSION}-${{ matrix.arch }}.fpk"
+          ls -lh "metacubexd-${VERSION}-${{ matrix.arch }}.fpk"
+
+      - name: Upload fpk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: metacubexd-fpk-${{ matrix.arch }}-${{ github.sha }}
+          path: metacubexd-*.fpk
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build-fpk
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download all fpk artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: fpk-assets
+          pattern: metacubexd-fpk-*
+          merge-multiple: true
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: fpk-assets/metacubexd-*.fpk
+          fail_on_unmatched_files: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

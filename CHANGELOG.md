@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## v2.0.0 (2026-11-30) 快捷方式版
+
+### 重大变更 / Breaking
+- **不再自带面板静态文件**：删除 `app/www`（8MB 的第二份拷贝，会过期、更新要各装各的）。面板本体改由 [mihomo-core](https://github.com/techysy/mihomo-core-fnos) ≥ v1.2.0 内置（内核 external-ui 托管在 `http://<NAS>:9090/ui/`），本应用退化为**纯快捷方式**：
+  - `cmd/server.py` 重写为反向代理：所有请求转发到 `127.0.0.1:9090/ui`（固定上游，不接受外部指定；路径归一后校验必须落在 /ui/ 子树内，拒绝越界）
+  - `config.js` 本地动态生成：`defaultBackendURL` 注入 NAS 局域网 IP:9090（fnOS 桌面窗口把端口隧道到访问者自己的 127.0.0.1，面板按同源探测会落到访问者机器上连不上 —— 与旧版 sed 写盘同一思路，改为不落盘每次现算；应用设置可显式指定，留空自动探测）
+  - SPA 回落：无扩展名的前端路由在上游 404 时回落 index.html；带扩展名的资源保持 404
+  - 上游不可达时返回友好提示页（引导检查 mihomo-core 是否安装/面板是否已挂载），自身不崩；上游报错如实透传
+  - `GET /__version` 转问 mihomo-core 状态页（9092/api/health），面板版本永远等于内核装的版本
+  - `POST /upgrade` 不再自更新，返回指引（在 mihomo-core 状态页点「面板版本」，两个入口同时更新）
+- **收益**：fpk 从 ~10MB 降到 <1MB；面板更新只需在 mihomo-core 里点一次；桌面仍保有独立 fnOS 窗口入口
+- **依赖**：需要 mihomo-core ≥ 1.2.0（内置面板版）。旧版 metacubexd（1.271.x，自带 www）与之互斥安装，先卸旧再装新
+- 桌面图标标题改为「Mihomo 面板」，图标沿用 MetaCubeXD 官方立方体 logo；`type: iframe` 保留独立 fnOS 窗口
+- 新增 `scripts/selftest.py` 离线自测（假 mihomo /ui + 假状态页，31 项）与 CI 工作流（x86/arm 双架构 fpk）
+
 ## v1.271.1 (2026-09-02)
 
 ### 更新 / Update

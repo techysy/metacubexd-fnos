@@ -1,1 +1,4 @@
 *.fpk
+__pycache__/
+*.pyc
+*.log

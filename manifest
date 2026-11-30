@@ -1,7 +1,7 @@
 appname               = metacubexd
-version               = 1.271.0
+version               = 2.0.0
 display_name          = MetaCubeXD
-desc                  = Mihomo Dashboard - 代理面板，管理规则、节点、连接
+desc                  = MetaCubeXD 面板快捷方式 - 独立 fnOS 窗口入口，面板本体由 mihomo-core 内置（9090/ui）
 arch                  = x86_64
 source                = thirdparty
 maintainer            = MetaCubeX

@@ -1,9 +1,16 @@
 #!/bin/bash
 # 应用设置保存时执行
 # wizard 字段值通过环境变量传入（无 wizard_ 前缀）
+# 留空 = 不指定，由 cmd/main 自动取本机局域网 IP:9090（mihomo-core 默认）
 APP_NAME="${TRIM_APPNAME:-metacubexd}"
 DATA_DIR="${TRIM_PKGVAR:-/vol4/@appdata/${APP_NAME}}"
 mkdir -p "${DATA_DIR}"
-echo "${mihomo_api:-http://192.168.31.31:9090}" > "${DATA_DIR}/mihomo_api"
-chmod 644 "${DATA_DIR}/mihomo_api"
+
+api=$(printf '%s' "${mihomo_api:-}" | tr -d '\r' | tr -d '[:space:]')
+case "${api}" in
+  "") rm -f "${DATA_DIR}/mihomo_api" ;;
+  http://*|https://*) printf '%s\n' "${api}" > "${DATA_DIR}/mihomo_api" ;;
+  *) echo "WARN: mihomo_api 需以 http:// 或 https:// 开头，本次未保存" >&2 ;;
+esac
+chmod 644 "${DATA_DIR}/mihomo_api" 2>/dev/null || true
 exit 0

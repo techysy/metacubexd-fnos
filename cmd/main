@@ -5,36 +5,40 @@ APP_NAME="${TRIM_APPNAME:-metacubexd}"
 APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
 DATA_DIR="${TRIM_PKGVAR:-${APP_DIR}/var}"
 
-# 兼容两种部署布局
-if [ -d "${APP_DIR}/www" ]; then
-    WWW_DIR="${APP_DIR}/www"
-elif [ -d "${APP_DIR}/target/www" ]; then
-    WWW_DIR="${APP_DIR}/target/www"
-else
-    echo "ERROR: www dir not found" >&2; exit 1
-fi
-
 PORT="${TRIM_SERVICE_PORT:-9091}"
 LOG="${DATA_DIR}/metacubexd.log"
 PID_FILE="${DATA_DIR}/metacubexd.pid"
 
-# 应用设置：读取 Mihomo API 地址并写入 config.js
-# 优先读 mihomo_api 文件；否则动态取本机局域网 IP 拼 9090（替代硬编码，适配任意 NAS）
-apply_config() {
-    local api_url
+# mihomo-core 内置面板（本应用只是它的 fnOS 窗口快捷方式）
+MIHOMO_API_PORT="${MCXD_MIHOMO_API_PORT:-9090}"
+MIHOMO_STATUS_PORT="${MCXD_MIHOMO_STATUS_PORT:-9092}"
+UPSTREAM_UI="${MCXD_UPSTREAM:-http://127.0.0.1:${MIHOMO_API_PORT}/ui}"
+
+# server.py 位置（兼容 fnOS 的 target/ 布局）
+find_server_py() {
+    local cand
+    for cand in "${APP_DIR}/server.py" "${APP_DIR}/cmd/server.py" "${APP_DIR}/target/server.py" \
+                "${APP_DIR}/target/cmd/server.py"; do
+        [ -f "${cand}" ] && { echo "${cand}"; return 0; }
+    done
+    return 1
+}
+
+# 局域网 IP：优先读应用设置写入的 mihomo_api 文件，否则本机探测
+api_url() {
     if [ -f "${DATA_DIR}/mihomo_api" ]; then
-        api_url=$(cat "${DATA_DIR}/mihomo_api" | tr -d '[:space:]')
-    else
-        local lan_ip
-        lan_ip=$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | grep -vE '127\.0\.0\.1|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[0-1]\.|10\.0\.0\.0' | awk '{print $2}' | head -1)
-        [ -n "${lan_ip}" ] || lan_ip="127.0.0.1"
-        api_url="http://${lan_ip}:9090"
+        local v=""
+        v=$(cat "${DATA_DIR}/mihomo_api" 2>/dev/null | tr -d '[:space:]')
+        [ -n "${v}" ] && { echo "${v}"; return 0; }
     fi
-    # 替换 config.js 中的 defaultBackendURL
-    if [ -f "${WWW_DIR}/config.js" ]; then
-        sed -i "s|defaultBackendURL: '[^']*'|defaultBackendURL: '${api_url}'|g" "${WWW_DIR}/config.js"
-        echo "[config] Mihomo API: ${api_url}" >> "${LOG}"
-    fi
+    local lan_ip=""
+    lan_ip=$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | grep -vE '127\.0\.0\.1|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[0-1]\.|10\.0\.0\.0' | awk '{print $2}' | head -1)
+    [ -n "${lan_ip}" ] || lan_ip="127.0.0.1"
+    echo "http://${lan_ip}:${MIHOMO_API_PORT}"
+}
+
+ping_ok() {
+    curl -sf --max-time 3 "http://127.0.0.1:${PORT}/__ping" >/dev/null 2>&1
 }
 
 start() {
@@ -42,29 +46,30 @@ start() {
     if [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
         echo "already running (pid $(cat "${PID_FILE}"))"; return 0
     fi
-    apply_config
-    # 用自定义 server.py（serve www + /upgrade 更新接口，metacubexd 用户写自己的 www）
-    local server_py
-    server_py=""
-    for cand in "${APP_DIR}/server.py" "${APP_DIR}/cmd/server.py" "${APP_DIR}/target/server.py"; do
-        [ -f "${cand}" ] && server_py="${cand}" && break
-    done
-    if [ -n "${server_py}" ]; then
-        MCXD_WWW="${WWW_DIR}" MCXD_PORT="${PORT}" MCXD_LOG="${DATA_DIR}/upgrade.log" \
-            nohup /usr/bin/python3 "${server_py}" >> "${LOG}" 2>&1 &
-    else
-        cd "${WWW_DIR}"
-        nohup /usr/bin/python3 -m http.server "${PORT}" --bind 0.0.0.0 \
-            --directory "${WWW_DIR}" >> "${LOG}" 2>&1 &
-    fi
+    local server_py=""
+    server_py=$(find_server_py) || {
+        echo "ERROR: server.py not found under ${APP_DIR}" >&2
+        echo "[error] server.py missing" >> "${LOG}" 2>/dev/null || true
+        exit 1
+    }
+    local backend=""
+    backend=$(api_url)
+    echo "[start] proxy :${PORT} -> ${UPSTREAM_UI}/ (backend=${backend})" >> "${LOG}" 2>/dev/null || true
+    MCXD_UPSTREAM="${UPSTREAM_UI}" \
+    MCXD_API_ORIGIN="http://127.0.0.1:${MIHOMO_API_PORT}" \
+    MCXD_STATUS="http://127.0.0.1:${MIHOMO_STATUS_PORT}" \
+    MCXD_BACKEND="${backend}" \
+    MCXD_PORT="${PORT}" MCXD_LOG="${DATA_DIR}/metacubexd.log" \
+        nohup /usr/bin/python3 "${server_py}" >> "${LOG}" 2>&1 &
     echo $! > "${PID_FILE}"
-    for i in $(seq 1 10); do
-        if curl -sf "http://127.0.0.1:${PORT}/" >/dev/null 2>&1; then
-            echo "started (pid $(cat "${PID_FILE}"))"; return 0
-        fi
+    local i=1
+    while [ "${i}" -le 10 ]; do
+        ping_ok && { echo "started (pid $(cat "${PID_FILE}"))"; return 0; }
         sleep 1
+        i=$((i + 1))
     done
-    echo "started, health check timed out"; return 0
+    echo "started, health check timed out"
+    return 0
 }
 
 stop() {
@@ -72,11 +77,21 @@ stop() {
         kill "$(cat "${PID_FILE}")" 2>/dev/null || true
         rm -f "${PID_FILE}"
     fi
-    pkill -f "http.server.*${PORT}" 2>/dev/null || true
+    # 只清本应用端口上属于自己的进程，绝不按进程名全局杀
+    if command -v lsof >/dev/null 2>&1; then
+        local p cmd
+        for p in $(lsof -ti ":${PORT}" 2>/dev/null || true); do
+            cmd=$(tr '\0' ' ' < "/proc/${p}/cmdline" 2>/dev/null || true)
+            case "${cmd}" in *server.py*|*metacubexd*) kill "${p}" 2>/dev/null || true ;; esac
+        done
+    fi
     echo "stopped"
 }
 
 status() {
+    if ping_ok; then
+        echo "running"; return 0
+    fi
     if [ -f "${PID_FILE}" ] && kill -0 "$(cat "${PID_FILE}")" 2>/dev/null; then
         echo "running"; return 0
     fi

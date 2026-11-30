@@ -1,9 +1,9 @@
 {
     ".url": {
         "metacubexd.Application": {
-            "title": "MetaCubeXD",
+            "title": "Mihomo 面板",
             "icon": "images/icon_{0}.png",
-            "type": "url",
+            "type": "iframe",
             "protocol": "http",
             "port": "9091",
             "url": "/",

@@ -5,9 +5,9 @@
       {
         "type": "text",
         "field": "mihomo_api",
-        "label": "Mihomo API 地址",
-        "initValue": "http://192.168.31.31:9090",
-        "rules": [{"required": true, "message": "必填"}]
+        "label": "Mihomo API 地址（可留空）",
+        "initValue": "",
+        "tip": "面板连接的后端地址，如 http://192.168.31.101:9090。留空则自动用本机局域网 IP:9090（mihomo-core 默认端口）。修改后需重启本应用生效。"
       }
     ]
   }
