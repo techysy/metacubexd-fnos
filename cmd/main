@@ -14,22 +14,37 @@ MIHOMO_API_PORT="${MCXD_MIHOMO_API_PORT:-9090}"
 MIHOMO_STATUS_PORT="${MCXD_MIHOMO_STATUS_PORT:-9092}"
 UPSTREAM_UI="${MCXD_UPSTREAM:-http://127.0.0.1:${MIHOMO_API_PORT}/ui}"
 
-# server.py 位置（兼容 fnOS 的 target/ 布局）
+# server.py 位置：先按「本脚本自己所在目录」找 —— fnOS 实际把 cmd/ 放在
+# /var/apps/<app>/cmd/，而 TRIM_APPDEST 可能指向 …/target（那里只有 config 与 ui），
+# 只按 APP_DIR 拼候选会全都找不到（v2.0.0 首装即「打不开」的真实原因）。
 find_server_py() {
-    local cand
-    for cand in "${APP_DIR}/server.py" "${APP_DIR}/cmd/server.py" "${APP_DIR}/target/server.py" \
-                "${APP_DIR}/target/cmd/server.py"; do
-        [ -f "${cand}" ] && { echo "${cand}"; return 0; }
+    local here cand base
+    here=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd) || here=""
+    local -a bases=()
+    [ -n "${here}" ] && bases+=("${here}")                       # cmd/ 自身
+    [ -n "${here}" ] && bases+=("${here}/target")                  # cmd/target/
+    bases+=("${APP_DIR}/cmd" "${APP_DIR}/target/cmd" "${APP_DIR}/target" "${APP_DIR}")
+    for base in "${bases[@]}"; do
+        for cand in "${base}/server.py" "${base}/cmd/server.py"; do
+            [ -f "${cand}" ] && { echo "${cand}"; return 0; }
+        done
     done
     return 1
 }
 
-# 局域网 IP：优先读应用设置写入的 mihomo_api 文件，否则本机探测
+# 局域网 IP：优先读应用设置写入的 mihomo_api 文件（但要它真的能应答），
+# 否则本机探测。旧安装可能留下指向别的机器 / 已失效的地址（实测有 root 留下的
+# 192.168.31.31:9090），盲信会让面板「未检测到后端」，所以先探一次 /version。
 api_url() {
+    local v=""
     if [ -f "${DATA_DIR}/mihomo_api" ]; then
-        local v=""
         v=$(cat "${DATA_DIR}/mihomo_api" 2>/dev/null | tr -d '[:space:]')
-        [ -n "${v}" ] && { echo "${v}"; return 0; }
+    fi
+    if [ -n "${v}" ]; then
+        if curl -sf --max-time 3 "${v}/version" 2>/dev/null | grep -q '"version"'; then
+            echo "${v}"; return 0
+        fi
+        echo "[warn] mihomo_api=${v} 无应答，改用本机探测" >> "${LOG}" 2>/dev/null || true
     fi
     local lan_ip=""
     lan_ip=$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | grep -vE '127\.0\.0\.1|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[0-1]\.|10\.0\.0\.0' | awk '{print $2}' | head -1)

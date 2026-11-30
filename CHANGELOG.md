@@ -2,6 +2,10 @@
 
 ## v2.0.0 (2026-11-30) 快捷方式版
 
+### 修复（装机实测后）
+- **首装打不开（「独立面板打不开」真因）**：fnOS 运行 `cmd/main` 时 `TRIM_APPDEST` 指向 `…/target`（里面只有 config 与 ui），而 `cmd/server.py` 实际在 `…/cmd/` —— 旧查找全按 `APP_DIR` 拼候选，必然找不到，日志刷 `[error] server.py missing`。现在先按**脚本自身所在目录**（`BASH_SOURCE` 的 dirname）定位，再回退各候选布局
+- **陈旧 mihomo_api 导致「未检测到后端」**：旧安装可能留下 root 写的 `mihomo_api`（实测指向别的机器 `192.168.31.31:9090`）。现在使用前先探测 `<api>/version` 确认是 mihomo 在应答，无应答则回退本机局域网 IP 探测并在日志说明；应用设置留空保存即删除该文件
+
 ### 重大变更 / Breaking
 - **不再自带面板静态文件**：删除 `app/www`（8MB 的第二份拷贝，会过期、更新要各装各的）。面板本体改由 [mihomo-core](https://github.com/techysy/mihomo-core-fnos) ≥ v1.2.0 内置（内核 external-ui 托管在 `http://<NAS>:9090/ui/`），本应用退化为**纯快捷方式**：
   - `cmd/server.py` 重写为反向代理：所有请求转发到 `127.0.0.1:9090/ui`（固定上游，不接受外部指定；路径归一后校验必须落在 /ui/ 子树内，拒绝越界）
