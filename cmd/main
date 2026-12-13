@@ -32,9 +32,9 @@ find_server_py() {
     return 1
 }
 
-# 局域网 IP：优先读应用设置写入的 mihomo_api 文件（但要它真的能应答），
-# 否则本机探测。旧安装可能留下指向别的机器 / 已失效的地址（实测有 root 留下的
-# 192.168.31.31:9090），盲信会让面板「未检测到后端」，所以先探一次 /version。
+# 后端地址：优先读应用设置写入的 mihomo_api 文件（且先探活），
+# 留空时默认返回 same-origin，让前端通过本服务 /_api 同源反代连接 127.0.0.1:9090，
+# 从而同时兼容外网 HTTPS（FN Connect / 反向代理）与局域网访问。
 api_url() {
     local v=""
     if [ -f "${DATA_DIR}/mihomo_api" ]; then
@@ -44,12 +44,9 @@ api_url() {
         if curl -sf --max-time 3 "${v}/version" 2>/dev/null | grep -q '"version"'; then
             echo "${v}"; return 0
         fi
-        echo "[warn] mihomo_api=${v} 无应答，改用本机探测" >> "${LOG}" 2>/dev/null || true
+        echo "[warn] mihomo_api=${v} 无应答，回落同源代理 (same-origin)" >> "${LOG}" 2>/dev/null || true
     fi
-    local lan_ip=""
-    lan_ip=$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | grep -vE '127\.0\.0\.1|172\.1[6-9]\.|172\.2[0-9]\.|172\.3[0-1]\.|10\.0\.0\.0' | awk '{print $2}' | head -1)
-    [ -n "${lan_ip}" ] || lan_ip="127.0.0.1"
-    echo "http://${lan_ip}:${MIHOMO_API_PORT}"
+    echo "same-origin"
 }
 
 ping_ok() {

@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## v2.0.2 (2026-12-13)
+
+### 修复 / Fix
+- **外网 HTTPS / FN Connect 混合内容访问问题**（[#1](https://github.com/techysy/metacubexd-fnos/issues/1)）：
+  - 在 `cmd/server.py` 新增 `/_api/*` 同源反向代理，支持 `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS` 与 `WebSocket Upgrade`（基于标准库 `socket` + `select` 双向透传）转发至固定本机上游 `127.0.0.1:9090`，保留 `Authorization` 鉴权头与 query 参数，拒绝 `..` / `%2e%2e` / `\` 越界路径
+  - 在 `cmd/main` 与 `cmd/server.py` 中将未填写 `mihomo_api` 时的默认值改为 `same-origin`，`/config.js` 动态生成 `window.location.origin + '/_api'`（在 HTTPS 外网环境下自动走 `https://` 与 `wss://`）；若显式配置了 `http://` 后端地址而在 HTTPS 下打开，也会自动回退到同源 `/_api`
+  - 同步更新 `wizard/config`、`README.md`、`README.en.md` 与 `TROUBLESHOOTING.md`，补充老版本升级清缓存与 Mihomo `secret` 鉴权提示
+  - `scripts/selftest.py` 扩充至 53 项离线自测，覆盖 REST 全方法、204、`Authorization`、越界拒绝、WebSocket 101 握手与双向透传及 502 容错
+
 ## v2.0.1 (2026-11-30)
 
 ### 修复（装机实测后，随 2.0.0 一并验证）

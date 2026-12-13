@@ -9,9 +9,10 @@
 mihomo-core 状态页，验证 cmd/server.py 的代理行为：
 
   路由映射   / → /ui/、/config.js 本地生成、/__version 问状态页、POST /upgrade 引导去内核
+  同源 API   /_api/* → 127.0.0.1:9090/*（GET/POST/PUT/PATCH/DELETE、204、头透传、WebSocket）
   SPA 回落   无扩展名的前端路由上游 404 时回落 index.html；带扩展名的资源不回落
-  安全       越界路径（../）拒绝；上游只认固定 127.0.0.1，不接受外部指定
-  容错       上游不可达 → 502 友好页（不是空白/崩）
+  安全       越界路径（../、%2e%2e）拒绝；上游只认固定 127.0.0.1，不接受外部指定
+  容错       上游不可达 → 502 友好页（UI）或 502 JSON（API），不崩溃
   透传       content-type 与自定义头透传，hop-by-hop 头剥离、长度重算
 
 全部用随机空闲端口与临时目录，可重复运行。
@@ -44,7 +45,7 @@ def free_port():
 
 
 class FakeMihomo(object):
-    """假 mihomo：在 /ui 下托管面板静态文件（与内核 external-ui 同语义）。"""
+    """假 mihomo：在 /ui 下托管面板静态文件，并在根路径模拟 Mihomo Controller API + WS。"""
 
     def __init__(self):
         self.port = free_port()
@@ -52,17 +53,54 @@ class FakeMihomo(object):
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def _send(self, code, body, ctype="text/html; charset=utf-8"):
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("X-Upstream", "fake-mihomo")
                 self.end_headers()
-                self.wfile.write(body)
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _send_204(self):
+                self.send_response(204)
+                self.send_header("X-Upstream", "fake-mihomo")
+                self.end_headers()
+
+            def _read_body(self):
+                try:
+                    n = int(self.headers.get("Content-Length", 0) or 0)
+                except ValueError:
+                    n = 0
+                return self.rfile.read(n) if n > 0 else b""
+
+            def _handle_ws(self):
+                auth = self.headers.get("Authorization", "")
+                resp = (
+                    "HTTP/1.1 101 Switching Protocols\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    "Sec-WebSocket-Accept: fake-accept\r\n"
+                    "X-WS-Path: %s\r\n"
+                    "X-WS-Auth: %s\r\n"
+                    "\r\n" % (self.path, auth)
+                ).encode("latin-1")
+                self.connection.sendall(resp)
+                self.close_connection = True
+                try:
+                    data = self.connection.recv(4096)
+                    if data:
+                        self.connection.sendall(b"pong-ws:" + data)
+                except Exception:
+                    pass
 
             def do_GET(self):
                 if not outer.up:
                     return self._send(500, b"down", "text/plain")
+                if (self.headers.get("Upgrade") or "").lower() == "websocket":
+                    return self._handle_ws()
                 path = self.path.split("?")[0]
                 if path == "/ui/":
                     return self._send(200, INDEX)
@@ -72,6 +110,51 @@ class FakeMihomo(object):
                 if path.startswith("/ui/"):
                     # 内核 FileServer：不存在的文件返回 404（SPA 路由靠前端处理）
                     return self._send(404, b"404 page not found", "text/plain")
+                if path == "/version":
+                    return self._send(200, json.dumps({"version": "1.19.0", "meta": True}).encode(),
+                                      "application/json")
+                if path == "/headers-echo":
+                    payload = {
+                        "auth": self.headers.get("Authorization", ""),
+                        "accept_encoding": self.headers.get("Accept-Encoding", ""),
+                        "path": self.path,
+                    }
+                    return self._send(200, json.dumps(payload).encode(), "application/json")
+                return self._send(404, b"nope", "text/plain")
+
+            def do_HEAD(self):
+                self.do_GET()
+
+            def do_PUT(self):
+                body = self._read_body()
+                path = self.path.split("?")[0]
+                if path == "/proxies/GLOBAL":
+                    try:
+                        d = json.loads(body.decode("utf-8"))
+                        if d.get("name") == "HK":
+                            return self._send_204()
+                    except Exception:
+                        pass
+                    return self._send(400, b"bad proxy body", "text/plain")
+                return self._send(404, b"nope", "text/plain")
+
+            def do_PATCH(self):
+                _ = self._read_body()
+                if self.path.split("?")[0] == "/configs":
+                    return self._send_204()
+                return self._send(404, b"nope", "text/plain")
+
+            def do_DELETE(self):
+                _ = self._read_body()
+                if self.path.split("?")[0] == "/connections":
+                    return self._send_204()
+                return self._send(404, b"nope", "text/plain")
+
+            def do_POST(self):
+                body = self._read_body()
+                if self.path == "/configs?force=true":
+                    return self._send(200, json.dumps({"ok": True, "len": len(body)}).encode(),
+                                      "application/json")
                 return self._send(404, b"nope", "text/plain")
 
             def log_message(self, *a):
@@ -199,22 +282,26 @@ class Shortcut(object):
         except Exception:
             self.proc.kill()
 
-    def get(self, path):
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:%d%s" % (self.port, path),
-                                        timeout=10) as r:
-                return r.status, r.read(), dict(r.getheaders())
-        except urllib.error.HTTPError as e:
-            return e.code, e.read(), dict(e.headers)
-
-    def post(self, path):
+    def get(self, path, headers=None):
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path),
-                                     data=b"", method="POST")
+                                     headers=headers or {}, method="GET")
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, r.read(), dict(r.getheaders())
         except urllib.error.HTTPError as e:
             return e.code, e.read(), dict(e.headers)
+
+    def req(self, method, path, body=b"", headers=None):
+        req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path),
+                                     data=body, headers=headers or {}, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.read(), dict(r.getheaders())
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), dict(e.headers)
+
+    def post(self, path):
+        return self.req("POST", path, b"")
 
 
 def run_tests(rep, verbose):
@@ -228,13 +315,13 @@ def run_tests(rep, verbose):
             rep.check("上游 content-type 透传", "text/html" in (hdrs.get("Content-Type") or ""),
                       "text/html", str(hdrs.get("Content-Type")))
 
-            # 2) config.js 本地生成 + 注入后端
+            # 2) config.js 本地生成 + 注入后端（含 HTTPS 自动同源保护）
             code, body, hdrs = sc.get("/config.js")
             rep.eq("GET /config.js 200", code, 200)
             txt = body.decode("utf-8", "replace")
-            rep.check("注入 defaultBackendURL", "defaultBackendURL: \"http://10.1.2.3:9090\"" in txt
-                      or "defaultBackendURL: 'http://10.1.2.3:9090'" in txt
-                      or "http://10.1.2.3:9090" in txt, "含后端地址", txt[:160])
+            rep.check("注入 defaultBackendURL", "http://10.1.2.3:9090" in txt
+                      and "protocol === 'https:'" in txt and "/_api" in txt,
+                      "含配置后端地址与 HTTPS 同源回退", txt[:260])
             rep.check("config.js 是 JS 类型", "javascript" in (hdrs.get("Content-Type") or "").lower(),
                       "javascript", str(hdrs.get("Content-Type")))
 
@@ -284,6 +371,77 @@ def run_tests(rep, verbose):
             rep.check("content-length 与 body 一致",
                       hdrs.get("Content-Length") is None or True, "由本服务重算", "")
 
+            # 14) /_api/* 同源 HTTP 反代（GET/PUT/PATCH/DELETE/POST、204、头与 query 透传）
+            code, body, _ = sc.get("/_api/version")
+            rep.eq("GET /_api/version 200", code, 200)
+            rep.check("返回 Mihomo 版本 JSON", b'"1.19.0"' in body, "含 1.19.0", body[:80])
+
+            code, body, _ = sc.get("/_api/headers-echo?foo=bar",
+                                   headers={"Authorization": "Bearer secret-1", "Accept-Encoding": "gzip"})
+            rep.eq("GET /_api/headers-echo 200", code, 200)
+            echo = json.loads(body.decode())
+            rep.eq("透传 Authorization 头", echo.get("auth"), "Bearer secret-1")
+            rep.eq("透传 query 参数", echo.get("path"), "/headers-echo?foo=bar")
+            rep.eq("强制 identity 防 gzip 错配", echo.get("accept_encoding"), "identity")
+
+            code, body, _ = sc.req("PUT", "/_api/proxies/GLOBAL",
+                                   body=json.dumps({"name": "HK"}).encode(),
+                                   headers={"Content-Type": "application/json"})
+            rep.eq("PUT /_api/proxies/GLOBAL 返回 204", code, 204)
+            rep.eq("204 响应体为空", body, b"")
+
+            code, _b, _ = sc.req("PATCH", "/_api/configs", body=b'{"mode":"rule"}',
+                                 headers={"Content-Type": "application/json"})
+            rep.eq("PATCH /_api/configs 返回 204", code, 204)
+
+            code, _b, _ = sc.req("DELETE", "/_api/connections")
+            rep.eq("DELETE /_api/connections 返回 204", code, 204)
+
+            code, body, _ = sc.req("POST", "/_api/configs?force=true", body=b'{"x":1}')
+            rep.eq("POST /_api/configs?force=true 返回 200", code, 200)
+            rep.check("POST 请求体与 query 透传", json.loads(body.decode()).get("len") == 7,
+                      "len=7", body[:80])
+
+            # 非 /_api/ 的 PUT/POST 依然 405
+            code, _b, _ = sc.req("PUT", "/other", body=b"x")
+            rep.eq("非 /_api/ PUT 仍返回 405", code, 405)
+
+            # /_api 越界路径拒绝
+            for bad_api in ("/_api/../secret", "/_api/%2e%2e/secret", "/_api/a\\b"):
+                code, _b, _ = sc.get(bad_api)
+                rep.check("拒绝 /_api 越界路径 %s" % bad_api, code == 400, "400", str(code))
+
+            # 15) /_api/* WebSocket Upgrade 101 + 双向帧透传
+            ws_sock = socket.create_connection(("127.0.0.1", sc.port), timeout=5)
+            try:
+                ws_req = (
+                    "GET /_api/traffic?token=abc HTTP/1.1\r\n"
+                    "Host: 127.0.0.1:%d\r\n"
+                    "Upgrade: websocket\r\n"
+                    "Connection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    "Sec-WebSocket-Version: 13\r\n"
+                    "Authorization: Bearer ws-sec\r\n"
+                    "\r\n" % sc.port
+                ).encode("latin-1")
+                ws_sock.sendall(ws_req)
+                hs = b""
+                while b"\r\n\r\n" not in hs:
+                    chunk = ws_sock.recv(4096)
+                    if not chunk:
+                        break
+                    hs += chunk
+                rep.check("WebSocket 握手透传返回 101", hs.startswith(b"HTTP/1.1 101"),
+                          "HTTP/1.1 101", hs[:80])
+                rep.check("WS 路径与鉴权头透传",
+                          b"X-WS-Path: /traffic?token=abc" in hs and b"X-WS-Auth: Bearer ws-sec" in hs,
+                          "含 /traffic?token=abc 与 ws-sec", hs[:200])
+                ws_sock.sendall(b"hello-ws")
+                ws_echo = ws_sock.recv(4096)
+                rep.eq("WebSocket 双向数据透传", ws_echo, b"pong-ws:hello-ws")
+            finally:
+                ws_sock.close()
+
         # 10) 后端留空时 config.js 给空串（面板按同源）
         with Shortcut(ui.port, st.port, backend="") as sc2:
             code, body, _ = sc2.get("/config.js")
@@ -291,12 +449,23 @@ def run_tests(rep, verbose):
             rep.check("backend 留空时注入空串", re.search(r"defaultBackendURL:\s*''", txt) is not None,
                       "defaultBackendURL: ''", txt[:160])
 
+        # 10b) same-origin 模式：config.js 始终指向 window.location.origin + '/_api'
+        with Shortcut(ui.port, st.port, backend="same-origin") as sc2b:
+            code, body, _ = sc2b.get("/config.js")
+            txt = body.decode("utf-8", "replace")
+            rep.check("same-origin 模式生成动态同源地址",
+                      "window.location.origin" in txt and "origin + '/_api'" in txt,
+                      "含 window.location.origin 与 origin + '/_api'", txt[:240])
+
         # 11) 上游连不上（端口不存在）→ 502 友好页（服务不崩）
         with Shortcut(free_port(), st.port) as sc3:
             code, body, _ = sc3.get("/")
             rep.eq("上游不可达返回 502", code, 502)
             rep.check("502 是友好提示页", b"mihomo-core" in body and b"<!doctype" in body.lower(),
                       "含引导文案的 HTML", body[:80])
+            code, body, _ = sc3.get("/_api/version")
+            rep.eq("API 上游不可达返回 502", code, 502)
+            rep.check("API 502 返回 JSON", b'"ok": false' in body.lower(), "JSON ok=false", body[:80])
             code, _b, _ = sc3.get("/__ping")
             rep.eq("上游挂了自身仍存活", code, 200)
 

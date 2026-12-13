@@ -13,25 +13,21 @@
 
 ## 面板打开但「未检测到后端 / 连不上 API」
 
-- 快捷方式注入的后端默认是 **NAS 局域网 IP:9090**。多网卡 NAS 选错 IP 时，在 **App Center → 应用设置 → Mihomo API 地址** 显式填 `http://<对的IP>:9090`，重启本应用。
-- mihomo-core 订阅里配了 `secret`：面板「密钥」栏要一并填。
+- 默认通过本应用内置的 `/_api` 同源反代连接本机 `127.0.0.1:9090`，一般无需填写后端地址。若要连其他机器的 Mihomo，可在 **App Center → 应用设置 → Mihomo API 地址** 显式填写；留空则使用同源代理。
+- mihomo-core 订阅里配了 `secret`：面板「密钥」栏要一并填（反代会透传 `Authorization` 头）。
 - 确认内核在线：`curl http://127.0.0.1:9090/version` 应返回版本 JSON。
 
 ## 远程访问时面板报"连接被阻止 / Connection blocked"（混合内容）
 
-**症状**: 通过 fnOS 远程访问（`https://<app>.techysy.fnos.net` / FN Connect）打开面板，报"连接被阻止 / Connection blocked"。
+**症状**: 在旧版本中通过 fnOS 远程访问（`https://<app>.techysy.fnos.net` / FN Connect）打开面板，报"连接被阻止 / Connection blocked"。
 
-**原因**: 面板页面以 **HTTPS** 加载，而 Mihomo 后端是 **HTTP**（`http://192.168.31.31:9090`），浏览器因**混合内容（mixed content）**策略拦截了 HTTP 请求。
+**原因**: 面板页面以 **HTTPS** 加载，旧版注入的 Mihomo 后端是 **HTTP**（`http://<局域网IP>:9090`），浏览器因**混合内容（mixed content）**策略拦截了 HTTP 请求，且外网无法直接访问局域网 IP。
 
-**关键点**:
+**处理方法**:
 
-- 换成 `type: "url"`（新标签页）**无法解决** —— 新标签页仍是 HTTPS 加载，混合内容拦截是浏览器级策略，与 iframe/url 无关
-- 且 Mihomo 是**局域网地址**，外网设备也连不到
-
-**可行方案**:
-
-1. **局域网直连**：浏览器访问 `http://192.168.31.101:9091`（HTTP），页面 HTTP 加载连 HTTP 后端，无混合内容
-2. **fnOS 桌面 Chrome**（fygo-browser 应用）：飞牛本机打开 `http://127.0.0.1:9091` 或 `http://192.168.31.31:9090/ui`，浏览器跑在 NAS 上，HTTP 加载 + 内网可达，完全绕过
-3. **暴露公网 HTTPS**：把 Mihomo 反向代理成公网 HTTPS 地址（成本较高）
+1. **升级到包含同源反代的版本**：本应用已在 `:9091` 新增 `/_api` 同源 HTTP + WebSocket 反向代理，`/config.js` 在 HTTPS 页面或默认模式下自动指向 `window.location.origin + '/_api'`（即同源 `https://.../_api` 与 `wss://.../_api`），无需额外公网暴露 9090 端口。
+2. **清理旧缓存后端地址**：如从旧版本升级后浏览器 `localStorage` 中仍记住老的 `http://192.168.x.x:9090` 后端，请在面板设置中切换后端为当前页面的 `/_api` 地址（或清除该站点浏览器缓存后刷新）。
+3. **安全提示**：开启外网访问时，建议在 Mihomo 配置中设置 `secret`，避免未授权调用。
+4. **若外部网关限制 WebSocket**：部分极简穿透网关如不透传 WebSocket Upgrade，REST 管理操作仍可用，实时流量/日志流受限时可切换局域网 HTTP 直连（`http://<NAS-IP>:9091`）或 fnOS 桌面浏览器。
 
 > 详尽的排查记录见 [`fnos-integration-pitfalls.md`](https://github.com/techysy/fnos-app-dev-skill/blob/main/references/fnos-integration-pitfalls.md)（私有仓库）

@@ -9,7 +9,7 @@
 >
 > A fnOS desktop-window **shortcut** to the MetaCubeXD panel built into [mihomo-core](https://github.com/techysy/mihomo-core-fnos).
 
-自 v2.0.0 起本应用**不再自带面板静态文件**：面板本体由 mihomo-core 内核的 external-ui 托管（`http://<NAS>:9090/ui/`），本应用只做两件事 —— ① 反向代理到内核面板，让 fnOS 能开独立窗口；② 给面板注入正确的后端地址。面板版本永远等于 mihomo-core 装的版本，更新只需在 mihomo-core 状态页点一次。
+自 v2.0.0 起本应用**不再自带面板静态文件**：面板本体由 mihomo-core 内核的 external-ui 托管（`http://<NAS>:9090/ui/`），本应用只做两件事 —— ① 反向代理内核面板与 `/_api` 控制器接口（含 WebSocket），让 fnOS 桌面窗口与外网 HTTPS 入口均可直接连接；② 通过 `config.js` 注入同源后端地址。面板版本永远等于 mihomo-core 装的版本，更新只需在 mihomo-core 状态页点一次。
 
 ---
 
@@ -23,7 +23,7 @@
 1. 从 [Releases](https://github.com/techysy/metacubexd-fnos/releases) 下载 `metacubexd-2.x.x.fpk`
 2. 飞牛 App Center → **手动安装** → 选择 fpk 文件
 3. 桌面出现 **Mihomo 面板** 图标，点击打开独立窗口（端口 9091）
-4. 面板自动连接 Mihomo API（默认取本机局域网 IP:9090，无需填写）
+4. 面板自动连接 Mihomo API（默认通过同源 `/_api` 反代连接本机内核，无需填写）
 
 ## 应用设置 / App Settings
 
@@ -31,7 +31,7 @@
 
 | 设置项 | 默认值 | 说明 |
 |---|---|---|
-| Mihomo API 地址 | 留空 | 面板连接的后端地址，如 `http://192.168.31.101:9090`；留空 = 自动取本机局域网 IP:9090 |
+| Mihomo API 地址 | 留空 | 默认留空即通过本应用 `/_api` 同源反代连接本机 `127.0.0.1:9090`（兼容外网 HTTPS 与局域网访问）；仅需直连其他机器时再填写如 `http://192.168.31.101:9090` |
 
 修改后需**重启本应用**生效（App Center → 停止 → 启动）。
 
@@ -45,9 +45,10 @@
 ## 工作原理 / How it works
 
 ```
-fnOS 桌面「Mihomo 面板」图标
+fnOS 桌面 / 外网 HTTPS 入口（FN Connect）
   └─▶ :9091 本应用 cmd/server.py（反向代理）
-        ├─ /config.js      本地生成：注入 defaultBackendURL=<NAS-IP>:9090
+        ├─ /config.js      本地生成：默认指向同源 window.location.origin + '/_api'
+        ├─ /_api/*         同源反向代理到 http://127.0.0.1:9090/*（REST + WebSocket）
         ├─ /__version      转问 mihomo-core 状态页(:9092/api/health)
         ├─ POST /upgrade   返回指引（面板更新改在 mihomo-core 状态页做）
         └─ 其余路径        代理到 mihomo-core 内核 http://127.0.0.1:9090/ui/...
@@ -55,16 +56,16 @@ fnOS 桌面「Mihomo 面板」图标
 ```
 
 - 面板静态文件、更新、external-ui 挂载全部由 mihomo-core 负责；本包 <1MB，不含任何面板拷贝
-- 上游固定为 127.0.0.1 的 mihomo-core，不接受外部指定；路径归一后校验必须落在 `/ui/` 子树内，拒绝越界
-- fnOS 桌面窗口会把应用端口隧道到访问者自己的 127.0.0.1，所以面板后端必须显式注入 NAS 局域网 IP（同源探测会落到访问者机器上连不上）——这就是 config.js 动态生成的原因
+- 上游固定为 127.0.0.1 的 mihomo-core，不接受外部指定；路径归一并检查 `..` 防越界
+- `/_api/*` 同源反代（支持 `GET/POST/PUT/PATCH/DELETE/OPTIONS` 及 `WebSocket Upgrade`），使外网 HTTPS 访问走同源 `https://.../_api` 与 `wss://.../_api`，彻底解决浏览器混合内容（Mixed Content）拦截与外网无法直连局域网 9090 的问题
 
 ## 测试 / Tests
 
 ```bash
-python3 scripts/selftest.py        # 离线自测：假 mihomo /ui + 假状态页，31 项
+python3 scripts/selftest.py        # 离线自测：假 mihomo /ui + 假状态页，53 项
 ```
 
-覆盖：路由映射、config.js 注入（含留空）、SPA 回落与资源不回落、越界拒绝、上游不可达 502 友好页、上游 5xx 透传、状态页不可达降级、hop-by-hop 头剥离。
+覆盖：路由映射、config.js 注入（含 same-origin 与留空）、`/_api` REST 与 WebSocket 同源反代、SPA 回落与资源不回落、越界拒绝、上游不可达 502 友好页、上游 5xx 透传、状态页不可达降级、hop-by-hop 头剥离。
 
 > 📖 面板上游项目：[MetaCubeX/metacubexd](https://github.com/MetaCubeX/metacubexd) · [在线 Demo](https://metacubex.github.io/metacubexd/)
 
